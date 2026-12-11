@@ -1,0 +1,121 @@
+{{- if eq .Values.gateway.className "nginx" }}
+
+{{- if .Values.gateway.caCert }}
+apiVersion: gateway.nginx.org/v1alpha2
+kind: NginxProxy
+metadata:
+  name: {{ .Release.Name }}-nginx-proxy-config
+  namespace: {{ .Release.Namespace }}
+spec:
+  kubernetes:
+    deployment:
+      container:
+        volumeMounts:
+          - mountPath: /etc/nginx/extra-secrets/ca.crt
+            name: gateway-ca-cert
+            subPath: ca.crt
+          - mountPath: /etc/nginx/extra-secrets
+            name: extra-secrets
+      pod:
+        volumes:
+          - name: extra-secrets
+            emptyDir: {}
+          - name: gateway-ca-cert
+            secret:
+              defaultMode: 0664
+              secretName: {{ .Release.Name }}-gateway-ca-cert
+{{- end }}
+
+{{- /* Start of Snippets definition */}}
+{{- if and (.Values.gateway.verifyClientCertProtection) (.Values.additionalConfig.nginx.enableClientCertSnippets) }}
+---
+
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsFilter
+metadata:
+  name: {{ .Release.Name }}-nginx-verify-client
+  namespace: {{ .Release.Namespace }}
+spec:
+  snippets:
+    - context: http.server.location
+      value: |
+        if ($ssl_client_verify != SUCCESS) {
+          return 403;
+        }
+        set $jans_client_cert "";
+        if ($ssl_client_verify = SUCCESS) {
+          set $jans_client_cert $ssl_client_escaped_cert;
+        }
+        proxy_set_header X-ClientCert $jans_client_cert;
+        proxy_set_header X-Forwarded-Client-Cert "";
+        proxy_set_header X-Forwarded-Tls-Client-Cert "";
+---
+
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsFilter
+metadata:
+{{- $tok := or .Values.routes.authServerProtectedToken (index .Values.global "auth-server" "ingress" "authServerProtectedToken") }}
+{{- $reg := or .Values.routes.authServerProtectedRegister (index .Values.global "auth-server" "ingress" "authServerProtectedRegister") }}
+{{- $certPaths := list }}
+{{- if and $tok (not ((index .Values.global "auth-server" "ingress" "authServerProtectedTokenCertOptional"))) }}{{ $certPaths = append $certPaths "token" }}{{ end }}
+{{- if $reg }}{{ $certPaths = append $certPaths "register" }}{{ end }}
+  name: {{ .Release.Name }}-nginx-client-cert
+  namespace: {{ .Release.Namespace }}
+spec:
+  snippets:
+    - context: http.server.location
+      value: |
+{{- with include "gateway-api.certPathGuard" $certPaths }}
+{{ . | indent 8 }}
+{{- end }}
+        set $jans_client_cert "";
+        if ($ssl_client_verify = SUCCESS) {
+          set $jans_client_cert $ssl_client_escaped_cert;
+        }
+        proxy_set_header X-ClientCert $jans_client_cert;
+        proxy_set_header X-Forwarded-Client-Cert "";
+        proxy_set_header X-Forwarded-Tls-Client-Cert "";
+
+{{- if .Values.gateway.caCert }}
+---
+
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsPolicy
+metadata:
+  name: {{ .Release.Name }}-nginx-verify-client
+  namespace: {{ .Release.Namespace }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Values.gateway.name }}
+  snippets:
+    - context: http.server
+      value: |
+        ssl_client_certificate /etc/nginx/extra-secrets/ca.crt;
+        ssl_verify_client optional;
+{{- end }}
+
+{{- end }}
+{{- /* End of Snippets definition */}}
+
+{{- /* Start of Snippets definition */}}
+{{- if (.Values.additionalConfig.nginx.enableAuditGrpcRewriteSnippets) }}
+---
+
+apiVersion: gateway.nginx.org/v1alpha1
+kind: SnippetsFilter
+metadata:
+  name: {{ .Release.Name }}-nginx-audit-grpc-rewrite
+  namespace: {{ .Release.Namespace }}
+spec:
+  snippets:
+    - context: http.server.location
+      value: |
+        rewrite ^/io.jans.lock.audit.AuditService([^?]*)? /jans-auth/io.jans.lock.audit.AuditService$1?$args? break;
+        rewrite ^/io.jans.lock.trace.TraceService([^?]*)? /jans-auth/io.jans.lock.trace.TraceService$1?$args? break;
+        rewrite ^/io.jans.lock.trace.TraceAdminService([^?]*)? /jans-auth/io.jans.lock.trace.TraceAdminService$1?$args? break;
+{{- end }}
+{{- /* End of Snippets definition */}}
+
+{{- end }}

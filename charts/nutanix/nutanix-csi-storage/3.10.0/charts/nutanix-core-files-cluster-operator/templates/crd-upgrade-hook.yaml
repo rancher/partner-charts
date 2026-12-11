@@ -1,0 +1,130 @@
+{{- /*
+FileServer CRD apply on install/upgrade.
+
+The CRD is installed declaratively from crds/ in Helm phase 1. Helm, however,
+never UPDATES a crds/-based CRD on `helm upgrade`. This pre-install,pre-upgrade
+hook re-applies the CRD (idempotent on install, schema-updating on upgrade) so
+schema changes land without a manual step.
+
+The CRD content is sourced from the same single file shipped in crds/ via
+.Files.Get (no duplication) and mounted into the Job through a ConfigMap.
+
+When the CRD is not already installed, Helm cannot build the FileServer in
+the release manifest. The Job applies that object itself, only in that case.
+
+For an adopted legacy FileServer, Helm has no FileServer object in its prior
+release manifest. The Job merge-patches only explicitly configured spec fields
+before Helm records the first subchart-based release revision.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nutanix-cn-rwx-crd
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: operators
+    app.kubernetes.io/managed-by: Helm
+    created-by: nutanix-cn-rwx-operator
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "3"
+    "helm.sh/hook-delete-policy": before-hook-creation
+data:
+  nutanix.com_fileservers.yaml: |
+{{ .Files.Get "crds/nutanix.com_fileservers.yaml" | indent 4 }}
+{{- if .Values.fileserver.enabled }}
+  fileserver.yaml: |
+{{ include "cn-rwx.fileserver" (dict "root" . "adopt" true) | indent 4 }}
+{{- if .Values.fileserver.spec }}
+  fileserver-config-patch.json: |
+{{ include "cn-rwx.fileserver-config-patch" (dict "root" .) | indent 4 }}
+{{- end }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nutanix-cn-rwx-crd-apply
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: operators
+    app.kubernetes.io/managed-by: Helm
+    created-by: nutanix-cn-rwx-operator
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "4"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: operators
+        created-by: nutanix-cn-rwx-operator
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: nutanix-cn-rwx-crd-hook-sa
+      {{- $hips := include "cn-rwx.imagePullSecretNames" . | splitList "," }}
+      {{- with compact $hips }}
+      imagePullSecrets:
+      {{- range . }}
+        - name: {{ . }}
+      {{- end }}
+      {{- end }}
+      containers:
+        - name: crd-apply
+          image: {{ .Values.jobImage | default "alpine/k8s:1.27.3" | quote }}
+          imagePullPolicy: {{ include "cn-rwx.imagePullPolicy" . }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              # CRD absent → apply CRD, wait until Established, then create FileServer.
+              echo "Applying FileServer CRD (fileservers.nutanix.com)..."
+              kubectl apply -f /crd/nutanix.com_fileservers.yaml
+              echo "Waiting for CRD to be established..."
+              kubectl wait --for=condition=Established --timeout=60s \
+                crd/fileservers.nutanix.com
+
+              # CRD already exists, FileServer absent → create FileServer.
+              if ! kubectl -n "{{ .Release.Namespace }}" get fileserver \
+                  "{{ .Values.fileserver.name | default "cn-rwx" }}" >/dev/null 2>&1 && \
+                 [ -s /crd/fileserver.yaml ]; then
+                echo "FileServer is absent; creating it."
+                i=0
+                until kubectl apply -f /crd/fileserver.yaml; do
+                  i=$((i+1))
+                  if [ "$i" -ge 15 ]; then
+                    echo "FileServer apply failed after the CRD became Established."
+                    exit 1
+                  fi
+                  sleep 2
+                done
+              fi
+
+              # CRD already exists, FileServer exists, explicitly configured fields → patch FileServer.
+              if [ -s /crd/fileserver-config-patch.json ] && \
+                 kubectl -n "{{ .Release.Namespace }}" get fileserver \
+                   "{{ .Values.fileserver.name | default "cn-rwx" }}" >/dev/null 2>&1; then
+                echo "Applying explicitly configured FileServer fields."
+                kubectl -n "{{ .Release.Namespace }}" patch fileserver \
+                  "{{ .Values.fileserver.name | default "cn-rwx" }}" \
+                  --type=merge \
+                  --patch "$(cat /crd/fileserver-config-patch.json)"
+              fi
+              echo "FileServer CRD is established."
+          volumeMounts:
+            - name: crd
+              mountPath: /crd
+          resources:
+            limits:
+              cpu: 200m
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi
+      volumes:
+        - name: crd
+          configMap:
+            name: nutanix-cn-rwx-crd

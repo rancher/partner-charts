@@ -1,0 +1,157 @@
+{{- /*
+FileServer CRD/CR teardown on `helm uninstall`.
+
+pre-delete: while the operator is still running, delete FileServer CRs and wait
+for the operator's finalizer path (deleteFileServerInternal) to drain Files
+pods. Strip finalizers and force-delete leftover pods only if that wait times
+out, so Helm does not deadlock once it tears down the operator.
+
+post-delete: safety net after the operator is gone. Sweeps leftover FileServer
+CRs cluster-wide, deletes fileservers.nutanix.com (Helm never deletes
+crds/-based CRDs), and cleans up hook RBAC.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nutanix-cn-rwx-predelete
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: operators
+    app.kubernetes.io/managed-by: Helm
+    created-by: nutanix-cn-rwx-operator
+  annotations:
+    "helm.sh/hook": pre-delete
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 120
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: operators
+        created-by: nutanix-cn-rwx-operator
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: nutanix-cn-rwx-crd-hook-sa
+      {{- $hips := include "cn-rwx.imagePullSecretNames" . | splitList "," }}
+      {{- with compact $hips }}
+      imagePullSecrets:
+      {{- range . }}
+        - name: {{ . }}
+      {{- end }}
+      {{- end }}
+      containers:
+        - name: predelete
+          image: {{ .Values.jobImage | default "alpine/k8s:1.27.3" | quote }}
+          imagePullPolicy: {{ include "cn-rwx.imagePullPolicy" . }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              NS="{{ .Release.Namespace }}"
+              echo "Draining FileServer custom resources in ${NS}..."
+              if ! kubectl get crd fileservers.nutanix.com >/dev/null 2>&1; then
+                echo "FileServer CRD not present; nothing to drain."
+              else
+                echo "Deleting FileServer CRs; operator performs graceful cleanup via finalizers..."
+                kubectl -n "$NS" delete fileserver --all \
+                  --ignore-not-found=true --wait=false 2>/dev/null || true
+                remaining=$(kubectl -n "$NS" get fileserver -o name 2>/dev/null || true)
+                if [ -z "$remaining" ]; then
+                  echo "No FileServer CRs remaining."
+                else
+                  echo "Waiting up to 20s for operator to complete FileServer deletion..."
+                  if kubectl -n "$NS" wait --for=delete fileserver --all --timeout=20s; then
+                    echo "FileServer CRs deleted by operator; skipping fallback."
+                  else
+                    echo "Graceful drain timed out or failed; stripping finalizers and force-deleting leftover pods..."
+                    for fs in $(kubectl -n "$NS" get fileserver -o name 2>/dev/null); do
+                      kubectl -n "$NS" patch "$fs" --type=merge \
+                        -p '{"metadata":{"finalizers":[]}}' 2>/dev/null || true
+                    done
+                    kubectl -n "$NS" delete fileserver --all \
+                      --ignore-not-found=true --timeout=20s 2>/dev/null || true
+                    echo "Force-deleting leftover Files pods..."
+                    kubectl -n "$NS" delete pods -l rwx-crd-pods=cn-rwx-crd-pods \
+                      --grace-period=5 --ignore-not-found=true 2>/dev/null || true
+                  fi
+                fi
+              fi
+              echo "Pre-delete drain complete."
+          resources:
+            limits:
+              cpu: 200m
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nutanix-cn-rwx-crd-cleanup
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: operators
+    app.kubernetes.io/managed-by: Helm
+    created-by: nutanix-cn-rwx-operator
+  annotations:
+    "helm.sh/hook": post-delete
+    "helm.sh/hook-weight": "10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 1
+  activeDeadlineSeconds: 180
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: operators
+        created-by: nutanix-cn-rwx-operator
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: nutanix-cn-rwx-crd-hook-sa
+      {{- $hips := include "cn-rwx.imagePullSecretNames" . | splitList "," }}
+      {{- with compact $hips }}
+      imagePullSecrets:
+      {{- range . }}
+        - name: {{ . }}
+      {{- end }}
+      {{- end }}
+      containers:
+        - name: crd-cleanup
+          image: {{ .Values.jobImage | default "alpine/k8s:1.27.3" | quote }}
+          imagePullPolicy: {{ include "cn-rwx.imagePullPolicy" . }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              CRD="fileservers.nutanix.com"
+              echo "Safety-net sweep of leftover FileServer instances cluster-wide..."
+              if kubectl get crd "$CRD" >/dev/null 2>&1; then
+                kubectl delete fileserver --all --all-namespaces \
+                  --ignore-not-found=true --timeout=60s 2>/dev/null || true
+                echo "Deleting CRD ${CRD}..."
+                kubectl delete crd "$CRD" --ignore-not-found=true --timeout=120s 2>/dev/null || true
+                if kubectl get crd "$CRD" >/dev/null 2>&1; then
+                  echo "CRD still present; clearing finalizers and retrying..."
+                  kubectl patch crd "$CRD" --type=merge \
+                    -p '{"metadata":{"finalizers":[]}}' 2>/dev/null || true
+                  kubectl delete crd "$CRD" --ignore-not-found=true --timeout=30s 2>/dev/null || true
+                fi
+                echo "CRD cleanup attempted."
+              else
+                echo "CRD ${CRD} not found; nothing to delete."
+              fi
+              echo "Cleaning up hook RBAC..."
+              kubectl -n "{{ .Release.Namespace }}" delete sa nutanix-cn-rwx-crd-hook-sa --ignore-not-found=true 2>/dev/null || true
+              kubectl delete clusterrole nutanix-cn-rwx-crd-hook-role --ignore-not-found=true 2>/dev/null || true
+              kubectl delete clusterrolebinding nutanix-cn-rwx-crd-hook-rolebinding --ignore-not-found=true 2>/dev/null || true
+              echo "Post-delete cleanup complete."
+          resources:
+            limits:
+              cpu: 200m
+              memory: 512Mi
+            requests:
+              cpu: 50m
+              memory: 128Mi

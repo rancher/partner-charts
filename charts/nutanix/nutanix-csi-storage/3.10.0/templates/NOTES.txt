@@ -1,0 +1,65 @@
+{{- $volumeRWXSupport := .Values.volumeRWXSupport | default dict -}}
+Driver name: {{ include "nutanix-csi-storage.drivername" . }}
+{{- $existingCSIDriver := lookup "storage.k8s.io/v1" "CSIDriver" "" (include "nutanix-csi-storage.drivername" .) }}
+{{- $fsGroupPolicy := "" }}
+{{- if $existingCSIDriver }}
+  {{- $fsGroupPolicy = $existingCSIDriver.spec.fsGroupPolicy }}
+{{- else }}
+  {{- $fsGroupPolicy = .Values.fsGroupPolicy | default "File" }}
+{{- end }}
+fsGroupPolicy: {{ $fsGroupPolicy }}
+{{- if $existingCSIDriver }}
+NOTE: fsGroupPolicy is immutable. For upgrades, the existing value ({{ $fsGroupPolicy }}) is retained. To change it, delete the CSIDriver, modify the helm chart by adding desired fsGroupPolicy value and reinstall the csi driver.
+{{- else }}
+NOTE: fsGroupPolicy is set to '{{ $fsGroupPolicy }}'. This value is immutable after installation. To change it, delete the CSIDriver, modify the helm chart by adding desired fsGroupPolicy value and reinstall the csi driver.
+{{- end }}
+
+Nutanix CSI provider was deployed in namespace {{ .Release.Namespace }}. Check it's status by running:
+kubectl -n {{ .Release.Namespace }} get pods | grep 'nutanix-csi'
+
+Nutanix CSI helm chart version installed: {{ .Chart.Version }}
+
+Nutanix CSI Pulse Telemetry enabled: {{ .Values.pulse.enabled }}
+{{- if .Values.pulse.enabled }}
+Pulse telemetry notice:
+- Pulse periodically sends Nutanix CSI deployment and storage usage metadata for product usage analytics and feature prioritization.
+- Data scope includes cluster and CSI configuration/usage metadata (for example deployment mode, driver version, persistent volume and snapshot counts, and storage configuration attributes).
+- Data scope does not include workload file contents or user secret values.
+- To disable telemetry, set: --set pulse.enabled=false
+{{- if eq (include "isNKP" .) "true" }}
+NKP Pulse notice:
+- Telemetry publish is gated at runtime based on NKP Pulse collector Service presence.
+- If no NKP Pulse collector Service is found, CSI Pulse treats it as opt-out and exits gracefully.
+{{- end }}
+{{- else }}
+Pulse telemetry is disabled for this installation (pulse.enabled=false).
+{{- end }}
+
+{{- if $volumeRWXSupport.enabled }}
+{{- $fileserver := $volumeRWXSupport.fileserver | default dict }}
+{{- $fileserverSpec := $fileserver.spec | default dict }}
+{{- $operator := $volumeRWXSupport.operator | default dict }}
+{{- $fileserverName := $fileserver.name | default "cn-rwx" }}
+{{- $fileserverInstances := $fileserverSpec.instances | default 1 }}
+{{- $operatorReplicas := $operator.replicas | default 2 }}
+{{- if (lookup "apiextensions.k8s.io/v1" "CustomResourceDefinition" "" "fileservers.nutanix.com") }}
+  {{- /* On upgrade, reflect the instance count of the already-deployed FileServer CR */}}
+  {{- /* Use it only when this upgrade did not explicitely set instances. */}}
+  {{- if not (hasKey $fileserverSpec "instances") }}
+    {{- $existingFileServer := lookup "nutanix.com/v1alpha1" "FileServer" .Release.Namespace $fileserverName }}
+    {{- if $existingFileServer }}
+      {{- $existingSpec := $existingFileServer.spec | default dict }}
+        {{- if and (hasKey $existingSpec "instances") (gt (index $existingSpec "instances") 0) }}
+          {{- $fileserverInstances = index $existingSpec "instances" }}
+        {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+
+CN-RWX is deployed in namespace {{ .Release.Namespace }} and may take a few minutes to complete. Check its status by running:
+
+# Check CN-RWX pods (should see {{ $fileserverInstances }} CN-RWX pod(s) when fully deployed and {{ $operatorReplicas }} CN-RWX operator pod(s), with 1 leader Ready)
+kubectl -n {{ .Release.Namespace }} get pods -l created-by=nutanix-cn-rwx-operator
+
+{{- end }}

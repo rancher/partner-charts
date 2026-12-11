@@ -1,0 +1,132 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.14.0
+  name: fileservers.nutanix.com
+spec:
+  group: nutanix.com
+  names:
+    kind: FileServer
+    listKind: FileServerList
+    plural: fileservers
+    singular: fileserver
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: FileServer is the Schema for the fileservers API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: FileServerSpec defines the desired state of FileServer
+            properties:
+              cacheSize:
+                description: Size of the cache for the blockstore
+                type: string
+              cpu:
+                default: "1"
+                description: CPU request (e.g., "500m", "1")
+                pattern: ^[0-9]+m?$
+                type: string
+              instances:
+                default: 1
+                description: Number of file server instances to deploy
+                minimum: 1
+                type: integer
+              memory:
+                default: "6Gi"
+                description: Memory request (e.g., "512Mi", "3.5Gi", "4Gi")
+                pattern: ^[0-9]+(\.[0-9]+)?(Mi|Gi)$
+                type: string
+              guaranteedQos:
+                description: When true, files pod CPU/memory requests are set equal to limits.
+                type: boolean
+              nodeAffinity:
+                description: |-
+                  Node affinity to control node scheduling. Supports two formats:
+                  1. Node name: "worker-node-1" - schedules pod on specific node
+                  2. Label selector: "node-role=storage" or "node-role=storage,zone=us-east" - schedules pod on nodes matching labels
+                type: string
+              pvLimit:
+                default: 16
+                description: Number of PVs supported per instance
+                type: integer
+              overrides:
+                type: object
+                description: >
+                  Instance-level overrides. Key is the instance name (e.g., "fs-0").
+                additionalProperties:
+                  type: object
+                  description: >
+                    Overrides for specific file server instances. Each instance can have its own CPU, memory, cacheSize, and pvLimit.
+                  properties:
+                    cpu:
+                      type: string
+                      description: CPU request (e.g., "500m", "1")
+                      pattern: ^[0-9]+m?$
+                    memory:
+                      type: string
+                      description: Memory request (e.g., "512Mi", "3.5Gi", "4Gi")
+                      pattern: ^[0-9]+(\.[0-9]+)?(Mi|Gi)$
+                    guaranteedQos:
+                      description: When true, this instance uses requests equal to limits.
+                      type: boolean
+                    cacheSize:
+                      type: string
+                      description: Size of the cache for the blockstore
+                      pattern: ^[0-9]+(Mi|Gi)$
+                    pvLimit:
+                      type: integer
+                      description: Number of PVs supported for this instance
+                      minimum: 0
+                    nodeAffinity:
+                      type: string
+                      description: |-
+                        Node affinity to control node scheduling for this instance. Supports two formats:
+                        1. Node name: "worker-node-1" - schedules pod on specific node
+                        2. Label selector: "node-role=storage" or "node-role=storage,zone=us-east" - schedules pod on nodes matching labels
+            type: object
+          status:
+            description: File ServerStatus defines the observed state of FileServer
+            properties:
+              error:
+                description: |-
+                  error is the last observed error, if any.
+                  Upon success after retry, this error field will be cleared.
+                type: string
+              lastUpdatedTime:
+                description: |-
+                  lastUpdatedTime indicates the time the application status
+                  was last updated at.
+                format: date-time
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              state:
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

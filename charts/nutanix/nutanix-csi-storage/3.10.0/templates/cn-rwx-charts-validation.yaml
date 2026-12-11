@@ -1,0 +1,54 @@
+{{/*
+CN-RWX Configuration Validation
+===============================
+
+Purpose:
+  Validates CN-RWX configuration at Helm template rendering time (pre-install/pre-upgrade).
+  Hard-fail on configuration and migration blockers.
+
+Validations (only when volumeRWXSupport.enabled is true):
+  1. ntnxInitConfigMap.usePC must be true (CSI must run in PC mode) -> HARD FAIL.
+  2. Pre-subchart nested key volumeRWXSupport.values is rejected because it is
+     not consumed by the subchart.
+     HARD FAIL if it is present (including `helm upgrade --reuse-values` from a
+     pre-subchart install). Subchart defaults always populate operator/fileserver,
+     so presence of those keys cannot mean "user ported". Other leftover keys
+     from the old separate-chart layout (volumesRWXChartsUrl, namespace,
+     releaseName) are not consumed by the subchart.
+     jobImage is kept: it now selects the kubectl based image for the CRD hook Jobs.
+     See helm-chart/README-RWX.md for the new value layout.
+  3. Legacy-release guard: if the CN-RWX operator is currently owned by a
+     DIFFERENT Helm release (the old separate "cn-rwx-charts"/"cn-rwx" install),
+     a plain upgrade would fail later with an opaque Helm "invalid ownership
+     metadata" error. Fail early here with an actionable message pointing at the
+     one-time pre-step script. Fires ONLY for the brownfield-without-pre-step
+     case; no-ops for greenfield (no operator), already-migrated (owner == this
+     release), and client-side `helm template`/`--dry-run` (lookup returns nil).
+*/}}
+{{- $volumeRWXSupport := .Values.volumeRWXSupport | default dict -}}
+{{- if $volumeRWXSupport.enabled }}
+{{- if ne (default false .Values.ntnxInitConfigMap.usePC) true }}
+{{- fail "volumeRWXSupport is enabled, but 'ntnxInitConfigMap.usePC' is false. volumeRWXSupport requires CSI in PC mode; set ntnxInitConfigMap.usePC=true or disable volumeRWXSupport.enabled." }}
+{{- end }}
+{{- if hasKey $volumeRWXSupport "values" }}
+{{- fail "volumeRWXSupport.values is from the old separate-chart layout and is not consumed. Port operator/fileserver settings to volumeRWXSupport.operator and volumeRWXSupport.fileserver (see helm-chart/README-RWX.md) and drop the nested values key. helm upgrade --reuse-values would otherwise recreate FileServer with current default values." }}
+{{- end }}
+{{- $op := lookup "apps/v1" "Deployment" .Release.Namespace "nutanix-cn-rwx-operator" }}
+{{- if $op }}
+{{- $owner := index (($op.metadata).annotations | default dict) "meta.helm.sh/release-name" }}
+{{- if and $owner (ne $owner .Release.Name) }}
+{{- fail (printf "CN-RWX operator is owned by Helm release %q, not %q. This is the old separate CN-RWX install; run the one-time cleanup pre-step from KB-23152 './kb23152_cleanup-cn-rwx_v1.sh --namespace %s --release %s' before upgrading, then re-run helm upgrade." $owner .Release.Name .Release.Namespace .Release.Name) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+Block upgrade path: CN-RWX was previously enabled and is now disabled.
+Detect using CN-RWX operator deployment.
+*/ -}}
+{{- if and .Release.IsUpgrade (not $volumeRWXSupport.enabled) }}
+{{- $targetNamespace := .Release.Namespace -}}
+{{- $operatorDeployment := (lookup "apps/v1" "Deployment" $targetNamespace "nutanix-cn-rwx-operator") -}}
+{{- if $operatorDeployment }}
+{{- fail (printf "Helm upgrade blocked: CN-RWX appears to be enabled in the current installation, but this upgrade sets volumeRWXSupport.enabled=false. Disabling CN-RWX through upgrade is not supported. To remove CN-RWX, uninstall CSI by running 'helm uninstall %s' and then reinstall again with volumeRWXSupport.enabled=false." .Release.Name) }}
+{{- end }}
+{{- end }}

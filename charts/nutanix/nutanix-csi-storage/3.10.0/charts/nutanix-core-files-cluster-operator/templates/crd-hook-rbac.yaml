@@ -1,0 +1,66 @@
+{{- /*
+RBAC for the FileServer CRD lifecycle hook Jobs (apply on install/upgrade,
+drain + delete on uninstall). Weight 2 is after CSI precheck (weight 1) and
+before the hook Jobs. Cleaned up by the post-delete hook at the end.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nutanix-cn-rwx-crd-hook-sa
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: operators
+    app.kubernetes.io/managed-by: Helm
+    created-by: nutanix-cn-rwx-operator
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade,pre-delete
+    "helm.sh/hook-weight": "2"
+    "helm.sh/hook-delete-policy": before-hook-creation
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: nutanix-cn-rwx-crd-hook-role
+  labels:
+    app.kubernetes.io/name: operators
+    app.kubernetes.io/managed-by: Helm
+    created-by: nutanix-cn-rwx-operator
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade,pre-delete
+    "helm.sh/hook-weight": "2"
+    "helm.sh/hook-delete-policy": before-hook-creation
+rules:
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    verbs: ["create"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    resourceNames: ["fileservers.nutanix.com"]
+    verbs: ["get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: ["nutanix.com"]
+    resources: ["fileservers"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: nutanix-cn-rwx-crd-hook-rolebinding
+  labels:
+    app.kubernetes.io/name: operators
+    app.kubernetes.io/managed-by: Helm
+    created-by: nutanix-cn-rwx-operator
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade,pre-delete
+    "helm.sh/hook-weight": "2"
+    "helm.sh/hook-delete-policy": before-hook-creation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: nutanix-cn-rwx-crd-hook-role
+subjects:
+  - kind: ServiceAccount
+    name: nutanix-cn-rwx-crd-hook-sa
+    namespace: {{ .Release.Namespace }}
