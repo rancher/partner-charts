@@ -1,0 +1,49 @@
+{{- if ((.Values.namespaced | default dict).enabled | default false) }}
+{{- if and (include "speedscale.namespaced.airGapped" .) .Values.namespaced.forwarder.enabled }}
+{{- /*
+The forwarder refuses to start in air-gapped mode without these: a named rule
+with no local file is fatal there, because no rule must never become no
+redaction. They are rendered only for an air-gapped install, since a mounted
+file takes precedence over the rules a cloud-connected install fetches.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speedscale-forwarder-filter
+  namespace: '{{ .Release.Namespace }}'
+  labels:
+    {{- with .Values.namespaced.globalLabels }}
+{{ toYaml . | indent 4 }}
+    {{- end }}
+    app: speedscale-forwarder
+    controlplane.speedscale.com/component: forwarder
+  {{- with .Values.namespaced.globalAnnotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  filter.json: |
+{{ .Values.namespaced.airGapped.filterRules | default (.Files.Get "files/airgap/filter-standard.json") | indent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: speedscale-forwarder-dlp
+  namespace: '{{ .Release.Namespace }}'
+  labels:
+    {{- with .Values.namespaced.globalLabels }}
+{{ toYaml . | indent 4 }}
+    {{- end }}
+    app: speedscale-forwarder
+    controlplane.speedscale.com/component: forwarder
+  {{- with .Values.namespaced.globalAnnotations }}
+  annotations: {{ toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  {{- $dlp := include "speedscale.namespaced.dlpPolicy" . | fromJson }}
+  {{- $llmKeys := dict "id" "llm-keys" "name" "LLM provider keys" "protected" true | toJson }}
+  {{- $stock := ternary $llmKeys (.Files.Get "files/airgap/dlp-standard.json") (eq $dlp.config "llm-keys") }}
+  dlp.json: |
+{{ .Values.namespaced.airGapped.dlpRules | default $stock | indent 4 }}
+{{- end }}
+
+{{- end }}
