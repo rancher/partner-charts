@@ -1,0 +1,59 @@
+{{- /* Operator 1.4.0 hard-codes `resolver kube-dns.kube-system.svc.cluster.local` in its nginx config
+      (edge, nginx-router, maintenance page). RKE2 names its DNS Service rke2-coredns-rke2-coredns, so
+      nginx fails with "host not found in resolver". This adds an ExternalName Service named kube-dns
+      that points at it. It never takes over a kube-dns Service it does not own. Remove it once the
+      operator discovers the DNS Service itself.
+      lookup is empty under helm template; global._simulateKubeSystemServices (a list of Services) is a
+      TEST-ONLY stand-in for the Services of kube-system. */ -}}
+{{- if not (include "op.skipped" .) }}
+{{- $cfg := .Values.dnsAlias | default dict }}
+{{- $mode := "auto" }}
+{{- if and (hasKey $cfg "enabled") (not (kindIs "invalid" $cfg.enabled)) }}{{ $mode = toString $cfg.enabled }}{{ end }}
+{{- if not (has $mode (list "auto" "true" "false")) }}{{ fail (printf "dnsAlias.enabled must be auto, true or false (got %q)" $mode) }}{{ end }}
+{{- if ne $mode "false" }}
+{{- $simulated := hasKey .Values.global "_simulateKubeSystemServices" }}
+{{- $services := list }}
+{{- $existing := dict }}
+{{- if $simulated }}
+{{- $services = .Values.global._simulateKubeSystemServices | default list }}
+{{- range $s := $services }}{{ if eq $s.metadata.name "kube-dns" }}{{ $existing = $s }}{{ end }}{{ end }}
+{{- else }}
+{{- $existing = lookup "v1" "Service" "kube-system" "kube-dns" | default dict }}
+{{- end }}
+{{- $ann := dig "metadata" "annotations" dict $existing | default dict }}
+{{- $owned := and (eq (index $ann "meta.helm.sh/release-name" | default "") .Release.Name) (eq (index $ann "meta.helm.sh/release-namespace" | default "") .Release.Namespace) }}
+{{- if and $existing (not $owned) }}
+{{- if eq $mode "true" }}{{ fail "dnsAlias.enabled=true, but Service kube-system/kube-dns already exists and does not belong to this release. It is not replaced; set dnsAlias.enabled=auto or false." }}{{ end }}
+{{- else }}
+{{- $target := $cfg.target | default "" }}
+{{- if not $target }}
+{{- if not $simulated }}{{ $services = (lookup "v1" "Service" "kube-system" "").items | default list }}{{ end }}
+{{- $found := list }}
+{{- range $s := $services }}
+{{- $name := $s.metadata.name }}
+{{- $spec := $s.spec | default dict }}
+{{- $port53 := false }}
+{{- range $p := $spec.ports | default list }}{{ if eq (int $p.port) 53 }}{{ $port53 = true }}{{ end }}{{ end }}
+{{- if and $port53 (ne $name "kube-dns") (ne ($spec.type | default "ClusterIP") "ExternalName") (eq (dig "k8s-app" "" ($spec.selector | default dict)) "kube-dns") }}
+{{- $found = append $found $name }}
+{{- end }}
+{{- end }}
+{{- if has "rke2-coredns-rke2-coredns" $found }}{{ $target = "rke2-coredns-rke2-coredns" }}
+{{- else if $found }}{{ $target = first (sortAlpha $found) }}
+{{- end }}
+{{- end }}
+{{- if and (not $target) (eq $mode "true") }}{{ fail "dnsAlias.enabled=true, but no DNS Service was found in kube-system: set dnsAlias.target to its name." }}{{ end }}
+{{- if $target }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: kube-dns
+  namespace: kube-system
+  labels: {{- include "op.labels" . | nindent 4 }}
+spec:
+  type: ExternalName
+  externalName: {{ printf "%s.kube-system.svc.cluster.local" $target | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

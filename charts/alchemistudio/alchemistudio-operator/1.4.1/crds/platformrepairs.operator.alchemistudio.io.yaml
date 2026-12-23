@@ -1,0 +1,285 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.18.0
+  name: platformrepairs.operator.alchemistudio.io
+spec:
+  group: operator.alchemistudio.io
+  names:
+    kind: PlatformRepair
+    listKind: PlatformRepairList
+    plural: platformrepairs
+    shortNames:
+    - prepair
+    singular: platformrepair
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.platformRef
+      name: Platform
+      type: string
+    - jsonPath: .spec.repair
+      name: Repair
+      type: string
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.plan.summary
+      name: Summary
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          PlatformRepair is a one-off, audited repair of a Platform (design C5): a dry
+          run writes the plan to status, a person reads it and sets mode Apply, the
+          operator carries it out step by step and the object stays as the record.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: PlatformRepairSpec is a one-off repair of a Platform's storage.
+            properties:
+              mode:
+                default: DryRun
+                description: |-
+                  Mode: DryRun (default) writes status.plan and changes nothing. Apply runs
+                  the plan; it needs a dry run of this same spec (apart from mode) first,
+                  and the cluster objects still matching that plan.
+                enum:
+                - DryRun
+                - Apply
+                type: string
+              namespaces:
+                description: |-
+                  Namespaces limits the repair to these claim namespaces. Empty = every
+                  namespace the check covers (the Platform namespace, the sandbox
+                  namespace and the OpenShell workspace namespaces).
+                items:
+                  type: string
+                maxItems: 64
+                type: array
+              platformRef:
+                description: PlatformRef is the name of the Platform (same namespace)
+                  to repair.
+                minLength: 1
+                type: string
+              repair:
+                description: |-
+                  Repair is what to repair. files-volume-handle: recreate the Files
+                  data-plane PVs whose volume handle is not the standard form (ST-04).
+                enum:
+                - files-volume-handle
+                type: string
+            required:
+            - platformRef
+            - repair
+            type: object
+          status:
+            description: PlatformRepairStatus records the plan, the progress and the
+              result.
+            properties:
+              completedAt:
+                format: date-time
+                type: string
+              message:
+                description: Message says what happened or what to do next.
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation last acted on.
+                format: int64
+                type: integer
+              phase:
+                description: |-
+                  Phase: Planned | Refused | Running | Succeeded | PartiallySucceeded | Failed.
+                  The last three are final: the object stays as the audit record; create a
+                  new PlatformRepair to run again.
+                type: string
+              plan:
+                description: Plan is the dry run's plan, updated with progress during
+                  Apply.
+                properties:
+                  blocked:
+                    description: Blocked says why nothing can be applied (e.g. no
+                      image for the check pod).
+                    type: string
+                  digest:
+                    description: |-
+                      Digest identifies the planned objects (UIDs, names, handles, consumers):
+                      Apply re-plans and runs only when the digest is the same.
+                    type: string
+                  generation:
+                    description: Generation is the metadata.generation the dry run
+                      ran on.
+                    format: int64
+                    type: integer
+                  plannedAt:
+                    description: PlannedAt is when the dry run ran.
+                    format: date-time
+                    type: string
+                  specHash:
+                    description: |-
+                      SpecHash identifies the spec (apart from mode) the plan was made for:
+                      Apply runs only while it is the same.
+                    type: string
+                  summary:
+                    description: Summary is the plan in one line.
+                    type: string
+                  targets:
+                    description: Targets are the claims to move, in the order Apply
+                      runs them.
+                    items:
+                      description: RepairTarget is one claim the repair moves to a
+                        new PV.
+                      properties:
+                        blocked:
+                          description: Blocked says why this target cannot be applied
+                            (it is skipped by Apply).
+                          type: string
+                        cachedKeyNodes:
+                          description: |-
+                            CachedKeyNodes are the nodes that mounted the share through the old PV
+                            just before the move: the pre-verify pod's node first, then the
+                            consumers'. Their CSI driver caches the account key, which would hide a
+                            new PV that cannot find it, so the post-verify pod prefers other nodes.
+                          items:
+                            type: string
+                          type: array
+                        changes:
+                          description: Changes lists every object the repair creates,
+                            deletes or scales, in order.
+                          items:
+                            type: string
+                          type: array
+                        claim:
+                          type: string
+                        claimUID:
+                          description: ClaimUID is the claim's UID at plan time (delete
+                            precondition).
+                          type: string
+                        keySecret:
+                          description: |-
+                            KeySecret is "namespace/name" of the Secret the CSI driver reads the
+                            account key from, for the old and the new PV alike. The dry run and
+                            Apply check it exists; post-verify checks it again.
+                          type: string
+                        marker:
+                          description: |-
+                            Marker is what the share's .alchemi-share-id marker check found
+                            (created | match), before and after the move.
+                          type: string
+                        message:
+                          description: Message is the outcome or the reason for a
+                            failure.
+                          type: string
+                        namespace:
+                          description: Namespace and Claim of the PersistentVolumeClaim.
+                          type: string
+                        newHandle:
+                          type: string
+                        newPV:
+                          description: |-
+                            NewPV and NewHandle are the PV the repair creates (same share, standard
+                            volume handle, Retain).
+                          type: string
+                        oldHandle:
+                          type: string
+                        oldPV:
+                          description: OldPV, OldPVUID and OldHandle are the PV the
+                            claim is bound to now.
+                          type: string
+                        oldPVUID:
+                          type: string
+                        restarts:
+                          description: |-
+                            Restarts are the Deployments whose pods mount the claim: stopped before
+                            the claim is recreated and started again after.
+                          items:
+                            description: DeploymentScale is one Deployment the repair
+                              stops and starts again.
+                            properties:
+                              name:
+                                description: Name of the Deployment (in the target's
+                                  namespace).
+                                type: string
+                              replicas:
+                                description: |-
+                                  Replicas it had when the repair stopped it (recorded before scaling to
+                                  0, restored afterwards). Unset in a dry run.
+                                format: int32
+                                type: integer
+                            required:
+                            - name
+                            type: object
+                          type: array
+                        share:
+                          description: Share is the share both PVs name (account/share).
+                          type: string
+                        state:
+                          description: |-
+                            State is the Apply progress: Pending | Running | Done | Skipped |
+                            RolledBack | Failed. Empty in a dry run.
+                          type: string
+                        step:
+                          description: Step is the step in progress (Running) or the
+                            last one reached.
+                          type: string
+                        stepStartedAt:
+                          description: StepStartedAt is when Step started (its timeout
+                            runs from here).
+                          format: date-time
+                          type: string
+                      required:
+                      - claim
+                      - namespace
+                      - newHandle
+                      - newPV
+                      - oldPV
+                      type: object
+                    type: array
+                  unchanged:
+                    description: Unchanged lists the claims already in the standard
+                      form.
+                    items:
+                      type: string
+                    type: array
+                required:
+                - digest
+                - generation
+                - plannedAt
+                - specHash
+                type: object
+              startedAt:
+                description: StartedAt and CompletedAt bound the Apply.
+                format: date-time
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
