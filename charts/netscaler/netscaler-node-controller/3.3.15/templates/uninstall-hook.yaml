@@ -1,0 +1,122 @@
+{{- if eq (include "netscaler-k8s-node-controller.uninstallHookEnabled" .) "true" }}
+{{- $hook := .Values.uninstallHook | default dict }}
+{{- $wait := 180 }}
+{{- if and (hasKey $hook "waitSeconds") (not (kindIs "invalid" (index $hook "waitSeconds"))) }}
+{{- $wait = int (index $hook "waitSeconds") }}
+{{- end }}
+{{- if or (lt $wait 30) (gt $wait 209) }}
+{{- fail "uninstallHook.waitSeconds must be 30 to 209, so that the Job deadline (waitSeconds + 90) stays below the default helm uninstall timeout of 5m." }}
+{{- end }}
+{{- $sel := list }}
+{{- range $k, $v := include "netscaler-k8s-node-controller.selectorLabels" . | fromYaml }}
+{{- $sel = append $sel (printf "%s=%s" $k $v) }}
+{{- end }}
+# WARNING: Helm pre-delete hook. Applied directly (kubectl apply, GitOps) it runs at once and removes the NetScaler configuration;
+# set uninstallHook.enabled=false when you use helm template or kustomize.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "netscaler-k8s-node-controller.uninstallHookName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    helm.sh/chart: {{ include "netscaler-k8s-node-controller.chart" . }}
+    {{- include "netscaler-k8s-node-controller.uninstallHookLabels" . | nindent 4 }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    "helm.sh/hook": pre-delete
+    # Keep the finished Job and its log (ttlSecondsAfterFinished removes it); the next uninstall replaces it.
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: 0
+  # The script wait plus 90 s, below the default helm uninstall timeout of 5m; the script can run 30 s past its
+  # wait (kubectl limits), so the pod must start within about 60 s.
+  activeDeadlineSeconds: {{ add $wait 90 }}
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "netscaler-k8s-node-controller.uninstallHookLabels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 10
+      serviceAccountName: {{ index $hook "serviceAccountName" | default (include "netscaler-k8s-node-controller.serviceAccountName" .) | trim }}
+      # A 10-minute token from the volume below instead of the automounted one.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        {{- if not (.Capabilities.APIVersions.Has "security.openshift.io/v1") }}
+        # Numeric, so that runAsNonRoot also passes for an image whose user is "nobody"; on OpenShift the SCC assigns it.
+        runAsUser: 65534
+        runAsGroup: 65534
+        {{- end }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: uninstall
+        image: "{{ tpl .Values.image . }}"
+        imagePullPolicy: {{ .Values.pullPolicy }}
+        command: ["/bin/sh", "-c"]
+        args:
+        - |
+          {{- .Files.Get "files/uninstall-hook.sh" | trimSuffix "\n" | nindent 10 }}
+        env:
+        - name: NAMESPACE
+          value: {{ .Release.Namespace | quote }}
+        - name: CNC_CONFIGMAP
+          value: {{ include "netscaler-k8s-node-controller.nsncConfigMap" . | trim | quote }}
+        - name: ROUTER_NAME
+          value: {{ include "netscaler-k8s-node-controller.nsncRouterName" . | trim | quote }}
+        - name: WAIT_SECONDS
+          value: {{ $wait | quote }}
+        - name: CONTROLLER_SELECTOR
+          value: {{ join "," $sel | quote }}
+        # For the restart hint and the manual cleanup lines in the log.
+        - name: CONTROLLER_DEPLOYMENT
+          value: {{ include "netscaler-k8s-node-controller.fullname" . | quote }}
+        - name: NS_IP
+          value: {{ .Values.nsIP | default "" | toString | quote }}
+        - name: VNID
+          value: {{ include "netscaler-k8s-node-controller.envText" (.Values.vxlan.id | default "") | quote }}
+        - name: NETWORK
+          value: {{ .Values.network | default "" | toString | quote }}
+        - name: CLUSTER_NAME
+          value: {{ .Values.clusterName | default "" | toString | quote }}
+        - name: HOME
+          value: /tmp
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        {{- with index $hook "resources" }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: token
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
+      volumes:
+      - name: tmp
+        emptyDir:
+          sizeLimit: 64Mi
+      - name: token
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: 600
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  apiVersion: v1
+                  fieldPath: metadata.namespace
+{{- end }}

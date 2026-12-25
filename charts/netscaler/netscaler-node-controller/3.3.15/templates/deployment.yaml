@@ -1,0 +1,225 @@
+apiVersion: apps/v1 #  for k8s versions before 1.9.0 use apps/v1beta2  and before 1.8.0 use extensions/v1beta1
+kind: Deployment
+metadata:
+  name: {{ include "netscaler-k8s-node-controller.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "netscaler-k8s-node-controller.labels" . | nindent 4}}
+spec:
+  selector:
+    matchLabels:
+      {{- include "netscaler-k8s-node-controller.selectorLabels" . | nindent 6}}
+  replicas: 1
+  # One controller at a time in a rollout: the old pod stops before the new one starts.
+  strategy:
+    type: Recreate
+    # Clears the default rollingUpdate settings of Deployments from chart 3.2.13 and earlier, so that helm upgrade works.
+    rollingUpdate: null
+  template:
+    metadata:
+      labels:
+        {{- include "netscaler-k8s-node-controller.selectorLabels" . | nindent 8}}
+    spec:
+      serviceAccountName: {{ include "netscaler-k8s-node-controller.serviceAccountName" . }}
+      {{- /* A missing key (helm upgrade --reuse-values) gives 90; an explicit 0 is kept. */}}
+      {{- $grace := .Values.terminationGracePeriodSeconds }}
+      {{- $g := 90 }}
+      {{- $badGrace := false }}
+      {{- /* Strings are read as base 10 (no octal for a leading 0); values-file numbers arrive as float64. */}}
+      {{- if kindIs "string" $grace }}
+      {{- if regexMatch "^(0|[1-9][0-9]{0,9})$" $grace }}{{ $g = atoi $grace }}{{ else }}{{ $badGrace = true }}{{ end }}
+      {{- else if or (kindIs "float64" $grace) (kindIs "int64" $grace) (kindIs "int" $grace) }}
+      {{- if or (lt (float64 $grace) 0.0) (gt (float64 $grace) 9999999999.0) (ne (float64 $grace) (floor $grace)) }}{{ $badGrace = true }}{{ else }}{{ $g = int64 $grace }}{{ end }}
+      {{- else if not (kindIs "invalid" $grace) }}
+      {{- $badGrace = true }}
+      {{- end }}
+      {{- if $badGrace }}
+      {{- fail (printf "terminationGracePeriodSeconds must be a whole number of seconds, 0 or more, not %s." (toString $grace)) }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ $g }}
+{{- if .Values.initContainers }}
+      initContainers:
+      {{- toYaml .Values.initContainers | nindent 6 }}
+{{- end }}
+      containers:
+      - name: {{ include "netscaler-k8s-node-controller.name" . }}
+        image: "{{ tpl .Values.image . }}"
+        imagePullPolicy: {{ .Values.pullPolicy }}
+{{- $gen := include "netscaler-k8s-node-controller.imageGeneration" . }}
+{{- $userEnv := list }}
+{{- $vault := eq (include "netscaler-k8s-node-controller.flag" (list "vaultCredentials.enabled" .Values.vaultCredentials.enabled "false")) "true" }}
+{{- $suppress := eq (include "netscaler-k8s-node-controller.flag" (list "vaultCredentials.suppressEnvCredentials" .Values.vaultCredentials.suppressEnvCredentials "true")) "true" }}
+{{- $validate := eq (include "netscaler-k8s-node-controller.flag" (list "nsValidateCert" .Values.nsValidateCert "false")) "true" }}
+{{- range .Values.extraEnv }}{{ $userEnv = append $userEnv (toString .name) }}{{ end }}
+        env:
+        - name: EULA
+          value: {{ required "Please set license.accept=yes for accepting NetScaler License" .Values.license.accept | quote }}
+{{- if not (has "POD_NAME" $userEnv) }}
+        # Lets the controller read its own pod: the image for the router pods and the grace period.
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: metadata.name
+{{- end }}
+        - name: NS_IP
+          value: {{ required "Provide NetScaler VPX/MPX IP" .Values.nsIP | quote }}
+{{- if not (and $vault $suppress) }}
+        - name: NS_USER
+          valueFrom:
+            secretKeyRef:
+              name: {{ required "Please provide secret for NetScaler NetScaler credential" .Values.adcCredentialSecret }}
+              key: username
+        - name: NS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: {{ required "Please provide secret for NetScaler NetScaler credential" .Values.adcCredentialSecret }}
+              key: password
+{{- end }}
+        - name: NETWORK
+          value: {{ required "Please provide network for VTEP overlay" .Values.network | quote }}
+        - name: REMOTE_VTEPIP
+          value: {{ required "Please provide NetScaler VPX/MPX SNIP" .Values.vtepIP | quote }}
+        - name: VNID
+          value: {{ required "Pleave provide VXLAN ID" .Values.vxlan.id | quote }}
+        - name: VXLAN_PORT
+          value: {{ required "Provide provide VXLAN port" .Values.vxlan.port | quote }}
+        - name: CNI_TYPE
+          value: {{ required "Provide CNI Type in cluster" .Values.cniType | quote }}
+{{- if .Values.dsrIPRange }}
+        - name: "DSR_IP_RANGE"
+          value: {{ .Values.dsrIPRange | quote }}
+{{- end }}
+{{- if .Values.clusterName }}
+        - name: "CLUSTER_NAME"
+          value: {{ .Values.clusterName | quote }}
+{{- end }}
+{{- if .Values.nsncRouterImage }}
+        - name: "CNC_ROUTER_IMAGE"
+          value: {{ .Values.nsncRouterImage | quote }}
+{{- else if eq $gen "old" }}
+        # Images older than 3.3 have no router tools: keep the router image of chart 3.2.13.
+        - name: "CNC_ROUTER_IMAGE"
+          value: "quay.io/netscaler/nsnc-router:2.2.9"
+{{- end }}
+        - name: "CNC_ROUTER_NAME"
+          value: {{ include "netscaler-k8s-node-controller.nsncRouterName" . }} 
+        - name: "CNC_CONFIGMAP"
+          value: {{ include "netscaler-k8s-node-controller.nsncConfigMap" . }}
+{{- if $vault }}
+{{- if and $suppress (eq $gen "old") }}
+{{- fail "vaultCredentials.enabled with suppressEnvCredentials needs Node Controller 3.3 or later; older images do not read the credential files: use a 3.3 image, or set vaultCredentials.suppressEnvCredentials=false to keep adcCredentialSecret." }}
+{{- end }}
+        - name: "NS_CREDENTIAL_WAIT_SECONDS"
+          {{- /* Keep an explicit 0; "default" would turn it into 120. */}}
+          value: {{ if kindIs "invalid" .Values.vaultCredentials.credentialWaitSeconds }}"120"{{ else }}{{ .Values.vaultCredentials.credentialWaitSeconds | quote }}{{ end }}
+        - name: "NS_SECRET_DIR"
+          value: {{ .Values.vaultCredentials.mountPath | quote }}
+{{- end }}
+{{- if $validate }}
+{{- if eq $gen "old" }}
+{{- fail "nsValidateCert needs Node Controller 3.3 or later; older images ignore it and do not check the NetScaler certificate." }}
+{{- end }}
+{{- if or (has "NS_VALIDATE_CERT" $userEnv) (has "NS_CACERT_PATH" $userEnv) }}
+{{- fail "extraEnv sets NS_VALIDATE_CERT or NS_CACERT_PATH, which nsValidateCert=true sets: remove them from extraEnv." }}
+{{- end }}
+        - name: "NS_VALIDATE_CERT"
+          value: "yes"
+        - name: "NS_CACERT_PATH"
+          value: "/etc/cacerts/nsCA.pem"
+{{- end }}
+{{- if .Values.extraEnv }}
+        {{- toYaml .Values.extraEnv | nindent 8 }}
+{{- end }}
+        volumeMounts:
+        - mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          name: volume-for-service-account
+          readOnly: true
+{{- if $vault }}
+        - name: citrix-creds
+          mountPath: {{ .Values.vaultCredentials.mountPath }}
+{{- end }}
+{{- if $validate }}
+{{- range .Values.extraVolumeMounts }}
+{{- $p := clean (toString .mountPath) }}
+{{- if or (eq $p "/etc/cacerts") (hasPrefix "/etc/cacerts/" $p) }}
+{{- fail (printf "extraVolumeMounts uses %s, where nsValidateCert=true mounts the NetScaler CA (/etc/cacerts): use another path." (toString .mountPath)) }}
+{{- end }}
+{{- end }}
+{{- if $vault }}
+{{- $v := clean (toString .Values.vaultCredentials.mountPath) }}
+{{- if or (eq $v "/etc/cacerts") (hasPrefix "/etc/cacerts/" $v) }}
+{{- fail "vaultCredentials.mountPath uses /etc/cacerts, where nsValidateCert=true mounts the NetScaler CA: use another path." }}
+{{- end }}
+{{- end }}
+        - name: ns-cacert
+          mountPath: /etc/cacerts
+          readOnly: true
+{{- end }}
+{{- if .Values.extraVolumeMounts }}
+        {{- toYaml .Values.extraVolumeMounts | nindent 8 }}
+{{- end }}
+        {{- if .Values.healthProbes.enabled }}
+        # File-based health checks for the Node Controller. Requires a
+        # controller image that writes /tmp/cnc-ready (once informer caches sync) and
+        # heartbeats /tmp/cnc-alive. See values.yaml -> healthProbes.
+        livenessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - '[ -f /tmp/cnc-alive ] && [ $(( $(date +%s) - $(stat -c %Y /tmp/cnc-alive) )) -lt {{ .Values.healthProbes.liveness.stalenessThresholdSeconds }} ]'
+          initialDelaySeconds: {{ .Values.healthProbes.liveness.initialDelaySeconds }}
+          periodSeconds: {{ .Values.healthProbes.liveness.periodSeconds }}
+          timeoutSeconds: {{ .Values.healthProbes.liveness.timeoutSeconds }}
+          failureThreshold: {{ .Values.healthProbes.liveness.failureThreshold }}
+        readinessProbe:
+          exec:
+            command: ["/bin/sh", "-c", "test -f /tmp/cnc-ready"]
+          initialDelaySeconds: {{ .Values.healthProbes.readiness.initialDelaySeconds }}
+          periodSeconds: {{ .Values.healthProbes.readiness.periodSeconds }}
+          timeoutSeconds: {{ .Values.healthProbes.readiness.timeoutSeconds }}
+          failureThreshold: {{ .Values.healthProbes.readiness.failureThreshold }}
+        {{- end }}
+{{- if .Values.extraContainers }}
+      {{- toYaml .Values.extraContainers | nindent 6 }}
+{{- end }}
+      volumes:
+      - name: volume-for-service-account
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+              expirationSeconds: {{ .Values.serviceAccount.tokenExpirationSeconds }}
+          - configMap:
+              items:
+                - key: ca.crt
+                  path: ca.crt
+              name: kube-root-ca.crt
+          - downwardAPI:
+              items:
+                - fieldRef:
+                    apiVersion: v1
+                    fieldPath: metadata.namespace
+                  path: namespace
+{{- if $vault }}
+      - name: citrix-creds
+        emptyDir:
+          medium: Memory
+{{- end }}
+{{- if $validate }}
+{{- range .Values.extraVolumes }}
+{{- if eq (toString .name) "ns-cacert" }}
+{{- fail "extraVolumes has a volume named ns-cacert, the name nsValidateCert=true uses for the NetScaler CA: rename it." }}
+{{- end }}
+{{- end }}
+      - name: ns-cacert
+        secret:
+          secretName: {{ required "nsCertSecret is mandatory when nsValidateCert is true: create a secret holding the NetScaler CA certificate as nsCA.pem and set nsCertSecret to its name." .Values.nsCertSecret }}
+          items:
+          - key: nsCA.pem
+            path: nsCA.pem
+{{- end }}
+{{- if .Values.extraVolumes }}
+      {{- toYaml .Values.extraVolumes | nindent 6 }}
+{{- end }}

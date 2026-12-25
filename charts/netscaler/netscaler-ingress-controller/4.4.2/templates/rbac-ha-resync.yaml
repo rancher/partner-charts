@@ -1,0 +1,28 @@
+{{- if and .Values.createClusterRoleAndBinding (include "netscaler-ingress-controller.haResyncEnabled" .) }}
+{{- $name := printf "%s-ha-resync" (include "netscaler-ingress-controller.fullname" .) }}
+# The controller may read and patch only its own HA resync state ConfigMap.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ include "netscaler-ingress-controller.haResyncConfigMapName" . | quote }}]
+    verbs: ["get", "patch"]
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "netscaler-ingress-controller.serviceAccountName" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}

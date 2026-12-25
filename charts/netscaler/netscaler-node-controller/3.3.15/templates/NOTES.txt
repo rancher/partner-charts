@@ -1,0 +1,59 @@
+Thank you for installing {{ .Chart.Name }}.
+
+Your release is named {{ .Release.Name }}.
+
+
+To learn more about the release, try:
+
+  $ helm status {{ .Release.Name }} -n {{ .Release.Namespace }}
+  $ helm get all {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+
+To uninstall:
+{{- $cnc := include "netscaler-k8s-node-controller.nsncConfigMap" . | trim }}
+{{- $router := include "netscaler-k8s-node-controller.nsncRouterName" . | trim }}
+{{- if eq (include "netscaler-k8s-node-controller.imageGeneration" .) "unknown" }}
+
+The chart cannot tell the version of this image: if it is older than 3.3, follow the No hook note of
+"Uninstalling the Chart" in the chart README instead of the steps below.
+{{- end }}
+{{- if eq (include "netscaler-k8s-node-controller.uninstallHookEnabled" .) "true" }}
+{{- $job := include "netscaler-k8s-node-controller.uninstallHookName" . }}
+
+  $ helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+helm uninstall first runs the Job {{ $job }}: it deletes ConfigMap {{ $cnc }}, waits while the node
+controller removes its NetScaler configuration, and ends its log with RESULT=<done|error|timeout|unknown|skipped|not-run>.
+Helm does not show that log; follow it while helm waits (it is kept for one hour), and run the command again if
+kubectl finds no pod yet or says that the container is waiting to start:
+
+  $ kubectl -n {{ .Release.Namespace }} logs -f job/{{ $job }}
+{{- else }}
+
+helm uninstall does not remove the NetScaler configuration of this release (uninstallHook.enabled is false,
+or the image is older than 3.3). Remove it first:
+
+  $ kubectl -n {{ .Release.Namespace }} delete configmap {{ $cnc }}
+{{- if eq (include "netscaler-k8s-node-controller.imageGeneration" .) "old" }}
+
+then wait about one minute and run helm uninstall:
+
+  $ helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }}
+
+Images older than 3.3 can re-create their router pods during their own removal and never delete ConfigMap
+{{ $router }}-vtep. After the uninstall, wait until the node controller pod is gone (kubectl 1.21 or older,
+as on OpenShift 4.8, says no matching resources found when it is already gone), delete the router pods of
+this release, then the router ConfigMaps, and check NetScaler ("Uninstalling the Chart" in the chart README):
+
+  $ kubectl -n {{ .Release.Namespace }} wait --for=delete pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component!=uninstall-hook --timeout=120s
+  $ kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/name=kube-cnc-router -o go-template='{{ printf `{{range .items}}{{if and (not .metadata.ownerReferences) .metadata.annotations}}{{if eq .metadata.name (printf "%s-%%v" (index .metadata.annotations "cnc.citrix.com/node-id"))}}pod/{{.metadata.name}}{{"\n"}}{{end}}{{end}}{{end}}` $router }}' | xargs -r kubectl -n {{ .Release.Namespace }} delete
+  $ kubectl -n {{ .Release.Namespace }} delete configmap {{ $router }} {{ $router }}-vtep --ignore-not-found
+{{- else }}
+  $ kubectl -n {{ .Release.Namespace }} wait --for=delete configmap/{{ $router }}-vtep --timeout=300s
+
+then, if the wait did not time out, run helm uninstall (after a timeout, a failed removal leaves its reason in
+the annotations of ConfigMap {{ $router }}-vtep; see "Uninstalling the Chart" in the chart README):
+
+  $ helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,34 @@
+{{- if .Values.metrics.prometheus }}
+{{- if .Values.metrics.prometheus.service }}
+{{- if (.Values.metrics.prometheus.service).enabled -}}
+
+{{- $enabledPorts := (include "traefik.enabledPorts" .) | fromYaml }}
+{{- $port := get $enabledPorts .Values.metrics.prometheus.entryPoint | default dict }}
+
+{{- $fullname := include "traefik.fullname" . }}
+{{- if ge (len $fullname) 50 }}
+  {{- fail "ERROR: Cannot create a metrics service when name contains more than 50 characters" }}
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ template "traefik.service-name" (dict "root" . "name" "metrics") }}
+  namespace: {{ template "traefik.namespace" . }}
+  {{- template "traefik.metrics-service-metadata" . }}
+  annotations:
+  {{- with .Values.metrics.prometheus.service.annotations }}
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- include "traefik.service-spec" (dict "root" . "service" .Values.metrics.prometheus.service) }}
+  ports:
+  - port: {{ $port.port }}
+    name: metrics
+    targetPort: "{{ include "traefik.portreference" .Values.metrics.prometheus.entryPoint }}"
+    protocol: TCP
+    {{- if and $port.nodePort (has ((.Values.metrics.prometheus.service.spec).type) (list "NodePort" "LoadBalancer")) }}
+    nodePort: {{ $port.nodePort }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

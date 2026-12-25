@@ -1,0 +1,111 @@
+# Default values for netscaler-node-controller.
+# This is a YAML-formatted file.
+# Declare variables to be passed into your templates.
+
+imageRegistry: quay.io
+imageRepository: netscaler/netscaler-k8s-node-controller
+imageTag: 3.3.15
+image: "{{ .Values.imageRegistry }}/{{ .Values.imageRepository }}:{{ .Values.imageTag }}"
+pullPolicy: IfNotPresent
+nameOverride: ""
+fullnameOverride: ""
+license:
+  accept: no
+nsIP:
+adcCredentialSecret:
+
+# Verify the NetScaler management certificate (Node Controller 3.3 or later). nsCertSecret is a Secret
+# with the CA certificate under the key nsCA.pem; the chart mounts it read-only at /etc/cacerts.
+nsValidateCert: false
+nsCertSecret: ""
+
+# Read ADC credentials from files written by a Vault agent sidecar; reloaded on change.
+# Requires Node Controller 3.3 or later; with suppressEnvCredentials: true, helm fails for an older version tag.
+vaultCredentials:
+  enabled: false
+  mountPath: /etc/citrix
+  credentialWaitSeconds: 120
+  suppressEnvCredentials: true
+network:
+vtepIP:
+vxlan:
+  id:
+  port: 
+cniType:
+dsrIPRange:
+clusterName:
+nsncConfigMap:
+  name:
+  tolerationsInJson:
+deploymentTolerations:
+  - key:
+    effect:
+    operator:
+# Only for a custom router image. Node Controller 3.3 or later runs router pods on its own image, also instead of one
+# named nsnc-router or cnc-router. Empty with an older image, the chart passes quay.io/netscaler/nsnc-router:2.2.9.
+nsncRouterImage: ""
+nsncRouterName:
+
+# Seconds Kubernetes gives the controller to stop; Node Controller 3.3 or later uses all but 5 of them
+# (at most 5 minutes) to finish a NetScaler cleanup that is already running.
+terminationGracePeriodSeconds: 90
+
+# helm uninstall runs a pre-delete Job that deletes the node controller ConfigMap and waits for the controller
+# to remove its NetScaler configuration. Never rendered for images older than 3.3; set enabled: false for helm template.
+uninstallHook:
+  enabled: true
+  # 30 to 209: the Job deadline (waitSeconds + 90) must stay below the default helm uninstall timeout of 5m.
+  waitSeconds: 180
+  # Empty: the controller ServiceAccount. Otherwise a ServiceAccount you created (see Uninstalling the Chart).
+  serviceAccountName: ""
+  resources:
+    requests:
+      cpu: 10m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+# Extra init containers, sidecars, env vars, volumes and volume mounts for the controller pod.
+initContainers: []
+  # Example (remove the [] above; env and volumeMounts as in your vault-agent sidecar):
+  # - name: vault-agent-init
+  #   image: hashicorp/vault:1.21   # run as a Vault Agent, not a Vault server
+  #   args: ["agent", "-config=/etc/vault/vault-agent-config.hcl", "-exit-after-auth"]
+extraContainers: []
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+
+# Kubernetes-native health checks for the Node Controller pod.
+# These are file-based exec probes:
+#   readiness -> /tmp/cnc-ready   (written once the informer caches have synced)
+#   liveness  -> /tmp/cnc-alive   (heartbeat file; restarts the pod if it goes stale)
+# Supported by controller image 3.1.0+ (which writes these files). Set `enabled: false`
+# if you pin an older controller image, otherwise the liveness probe will restart it.
+# Partial rollback: if you roll back to this chart but pin a pre-3.1.0
+# controller image, also roll the chart back or set `enabled: false` here — otherwise
+# the liveness probe CrashLoopBackOffs the pod and blocks the rollback.
+# The router pod's probes are set by the controller in code, not here.
+healthProbes:
+  enabled: true
+  liveness:
+    initialDelaySeconds: 30
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+    # Restart the controller if the heartbeat file is older than this many seconds.
+    stalenessThresholdSeconds: 45
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+
+serviceAccount:
+  # Specifies whether a ServiceAccount should be created
+  create: true
+  # The name of the ServiceAccount to use.
+  # If not set and `create` is true, a name is generated using the fullname template
+  # name:
+  tokenExpirationSeconds: 31536000
