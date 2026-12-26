@@ -1,0 +1,91 @@
+# AlchemiStudio operator chart. Install once per cluster, in namespace
+# alchemistudio-operator (Rancher / Fleet create the namespace).
+
+image:
+  registry: alchemiacr.azurecr.io
+  repository: alchemi-operator
+  tag: "1.4.0"
+  # Pins the exact image (tag@digest). 1.4.0 was rebuilt with the pgvector migration fix (operator
+  # PR #189) under the same tag, so a node or mirror may still hold the old one. Never drop the TAG:
+  # the operator derives its alchemi-pgutil image from it. Empty = tag only (a mirror that re-pushes
+  # images and changes digests).
+  digest: "sha256:f6827430e0b0011c2e6419f1f0788268ee07e07d64d7646de4f71e20af556967"
+  pullPolicy: IfNotPresent
+
+# Name of the registry pull secret the activation step writes into the release
+# namespace. Keep equal to activation.pullSecret.name.
+pullSecretName: acr-pull-secret
+
+# Optional Secret (in the release namespace) holding OPERATOR_CONFIG_API_TOKEN for
+# the Config API. The reference is optional: the pod starts without it (Config API
+# writes then fail closed). This chart never creates the Secret.
+configApi:
+  tokenSecretName: alchemi-operator-config
+
+# skipIfInstalled (AI Factory blueprints): every blueprint install creates this component again, but
+# the operator is one per cluster. With global.skipIfInstalled=true, when another release of this chart
+# already owns the cluster-scoped ClusterRole alchemi-operator-manager, THIS release renders nothing
+# (operator + activation) and the install guards are skipped. false (default) = a second install fails
+# with a clear message. It lives under `global` because the activation subchart must see it too
+# (Helm cannot compute a subchart condition). The CRDs in crds/ are only created when absent.
+global:
+  skipIfInstalled: false
+  # _simulateForeignOwner: "<release>/<namespace>"  # TEST ONLY: pretend that release owns the ClusterRole
+  # _simulateKubeSystemServices: []                # TEST ONLY: pretend these are the Services of kube-system
+
+replicas: 1
+
+# The operator's nginx edge controller (--enable-edge-controller). true (default) makes the Edge that
+# the alchemistudio-platform chart renders (gateway.mode=edge). Set false only when every platform
+# instance on this cluster uses its own gateway (gateway.mode=external).
+edgeController:
+  enabled: true
+
+# Service kube-system/kube-dns (ExternalName) for clusters whose DNS Service has another name (RKE2:
+# rke2-coredns-rke2-coredns). The operator's nginx pods resolve through the fixed name kube-dns and
+# crash without it. An existing kube-dns Service is never replaced.
+dnsAlias:
+  enabled: auto   # auto (only when there is no kube-dns) | true | false
+  target: ""      # name of the DNS Service in kube-system; empty = found automatically
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+
+# ---------------------------------------------------------------------------
+# Activation (subchart alchemi-activation, alias "activation").
+# Give EXACTLY ONE of:
+#   file mode : --set-file activation.activation=./alchemi-activation.yaml
+#   trial mode: --set activation.request.email=you@company.com
+#               [--set activation.request.domain=app.example.com]
+# Nothing secret belongs in this file.
+# ---------------------------------------------------------------------------
+activation:
+  activation: ""
+  request:
+    email: ""
+    company: ""
+    domain: ""
+    serviceUrl: https://activate.alchemistudio.ai
+  # Subchart lists cannot use .Release.Namespace, so the namespace is fixed here.
+  # It MUST equal the release namespace (alchemistudio-operator); the chart fails
+  # the install otherwise.
+  pullSecret:
+    enabled: true
+    name: acr-pull-secret
+    namespaces:
+      - alchemistudio-operator
+  licenseSecret:
+    name: alchemi-license
+    namespace: alchemistudio-operator
+  createNamespaces: false
+  hook:
+    # public image with curl + sh; for air-gapped clusters mirror it and set this
+    image: curlimages/curl:8.11.1

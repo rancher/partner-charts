@@ -1,0 +1,24 @@
+{{- if not (include "op.skipped" .) }}
+# compute-api's backup rights in OpenShell account namespaces. STATIC: the operator
+# never writes these rules; it only creates RoleBindings to this ClusterRole and holds
+# just `bind` on it. Cluster-scoped, name fixed (operator binds it by name).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: alchemi-compute-api-backup
+  labels:
+    {{- include "op.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+rules:
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list]
+  # The home-disk binding ConfigMap (aios-home-binding-<id>: which claim is the
+  # person's disk), read before each snapshot. get only: no list, no write.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshots]
+    verbs: [create, get, list, delete]
+{{- end }}
