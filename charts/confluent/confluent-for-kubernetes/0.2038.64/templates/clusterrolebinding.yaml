@@ -1,0 +1,147 @@
+{{- if .Values.rbac }}
+{{- /* See templates/clusterrole.yaml for how the scope is chosen. */ -}}
+{{- $listed := gt (len .Values.namespaceList) 0 }}
+{{- $narrow := and .Values.namespaced .Values.scopeRbacToWatchedNamespaces }}
+{{- if $narrow }}
+{{- $namespaces := list .Release.Namespace }}
+{{- range .Values.namespaceList }}
+{{- /* An entry that is empty after trimming is skipped: it would render namespace: "". */}}
+{{- if trim . }}
+{{- $namespaces = append $namespaces (trim .) }}
+{{- end }}
+{{- end }}
+{{- range $i, $ns := (uniq $namespaces) }}
+{{- if $i }}
+---
+{{- end }}
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  labels:
+    app: {{ include "confluent-operator.name" $ }}
+    app.kubernetes.io/name: {{ include "confluent-operator.name" $ }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+    app.kubernetes.io/component: "confluent-operator"
+    helm.sh/chart: {{ include "confluent-operator.chart" $ }}
+  {{- /* A binding's roleRef cannot be changed, and it differs between a Role and a ClusterRole, so the two shapes
+         get different names: Helm then deletes and creates the binding when namespaceList is added or removed
+         instead of patching it. The namespace is quoted so that names like "123" or "true" stay strings. */}}
+  name: {{ $.Values.name }}{{ if $listed }}-scoped{{ end }}
+  namespace: {{ $ns | quote }}
+subjects:
+- kind: ServiceAccount
+  name: {{ template "confluent-operator.service-account" $ }}
+  namespace: {{ $.Release.Namespace }}
+roleRef:
+  {{- if $listed }}
+  kind: ClusterRole
+  {{- else }}
+  kind: Role
+  {{- end }}
+  name: {{ $.Values.name }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- else }}
+{{- $clusterRoleBinding := or (not .Values.namespaced) (.Values.kRaftEnabled) $listed }}
+{{- if not $clusterRoleBinding  }}
+kind: RoleBinding
+{{- else }}
+kind: ClusterRoleBinding
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  labels:
+    app: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/name: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/component: "confluent-operator"
+    helm.sh/chart: {{ include "confluent-operator.chart" . }}
+  name: {{ .Values.name }}
+  {{- if not $clusterRoleBinding  }}
+  namespace: {{ .Release.Namespace }}
+  {{- end }}
+subjects:
+- kind: ServiceAccount
+  name: {{ template "confluent-operator.service-account" . }}
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  {{- if not $clusterRoleBinding }}
+  kind: Role
+  {{- else }}
+  kind: ClusterRole
+  {{- end }}
+  name: {{ .Values.name }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+{{- if and $narrow (or $listed .Values.kRaftEnabled) }}
+# Binding for the cluster-scoped objects a namespaced operator needs (namespaces, and PersistentVolumes with KRaft).
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/name: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/component: "confluent-operator"
+    helm.sh/chart: {{ include "confluent-operator.chart" . }}
+  name: {{ .Values.name }}-cluster-{{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ template "confluent-operator.service-account" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ .Values.name }}-cluster-{{ .Release.Namespace }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+# Webhook configurations are cluster scoped
+{{- if and (.Values.webhooks.enabled) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/name: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/component: "confluent-operator"
+    helm.sh/chart: {{ include "confluent-operator.chart" . }}
+  name: {{ .Values.name }}-webhook-{{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ template "confluent-operator.service-account" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ .Values.name }}-webhook-{{ .Release.Namespace }}
+  apiGroup: rbac.authorization.k8s.io
+  {{- end }}
+# CRD access binding — cluster-scoped, mirrors the CRD ClusterRole. Bound
+# whenever rbac is enabled; the role's verbs (read-only vs read+write) depend
+# on manageCRDs.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/name: {{ include "confluent-operator.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/component: "confluent-operator"
+    helm.sh/chart: {{ include "confluent-operator.chart" . }}
+  name: {{ .Values.name }}-crd-{{ .Release.Namespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ template "confluent-operator.service-account" . }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: ClusterRole
+  name: {{ .Values.name }}-crd-{{ .Release.Namespace }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
