@@ -1,0 +1,78 @@
+{{- if not (include "op.skipped" .) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alchemi-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "op.labels" . | nindent 4 }}
+    control-plane: controller-manager
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+  template:
+    metadata:
+      labels:
+        control-plane: controller-manager
+    spec:
+      serviceAccountName: alchemi-operator-manager
+      imagePullSecrets:
+        - name: {{ .Values.pullSecretName }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: {{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ with .Values.image.digest }}@{{ . }}{{ end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            - --config-api-port=8082
+            # License enforcement off; the license is still verified and shown on status.
+            - --alchemistudio-ai-managed=false
+            # The operator's nginx edge (Edge CRD). On by default: the platform chart's default gateway
+            # (gateway.mode=edge) is an Edge. One operator per cluster; it watches every namespace.
+            - --enable-edge-controller={{ .Values.edgeController.enabled | default false }}
+          env:
+            # Config-API write backend: plain Kubernetes Secrets.
+            - name: SECRET_BACKEND
+              value: k8s
+            - name: OPERATOR_CONFIG_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.configApi.tokenSecretName }}
+                  key: OPERATOR_CONFIG_API_TOKEN
+                  optional: true
+          ports:
+            - name: config-api
+              containerPort: 8082
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8081
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8081
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: 10
+{{- end }}

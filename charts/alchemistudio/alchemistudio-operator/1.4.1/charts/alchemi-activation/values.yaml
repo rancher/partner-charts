@@ -1,0 +1,51 @@
+global:
+  skipIfInstalled: false   # set by the parent chart (see alchemistudio-operator values.yaml)
+
+# --- Mode 1: you have an activation file from Alchemi -------------------------------------
+#   helm install alchemi-activation ./helm/alchemi-activation -n alchemi-operator-system \
+#     --create-namespace --set-file activation=./alchemi-activation.yaml
+# The Secrets are rendered directly; nothing is called.
+activation: ""
+
+# --- Mode 2: no file — get a trial for this cluster ------------------------------------------
+#   helm install alchemi-activation ./helm/alchemi-activation -n alchemi-operator-system \
+#     --create-namespace --set request.email=you@company.com
+# A pre-install hook Job asks the activation service once for THIS cluster (kube-system
+# namespace UID), then writes the same Secrets. A re-install on the same cluster keeps the
+# existing activation (Secret alchemi-activation in the release namespace): the service
+# answers a second request for the same cluster with "exists" and no file, so that Secret is
+# the only copy - the hook never fails or overwrites it on upgrade.
+request:
+  email: ""
+  company: ""
+  domain: ""                       # the platform domain (app.<customer domain>), optional
+  serviceUrl: https://activate.alchemistudio.ai
+
+# Where the pull secret goes (every namespace that pulls Alchemi images).
+# enabled=false: no pull secret from the file (the images were mirrored into the
+# customer's own registry, whose pull secret the install writes; on-prem install.sh sets
+# this for a customer file). Only for an activation file; a trial always gets one.
+pullSecret:
+  enabled: true
+  name: acr-pull-secret
+  namespaces:
+    - alchemi-operator-system
+    - alchemi
+    - albox
+
+# The license from the activation file (a trial carries a signed 15-day trial license with no
+# domain claim; a customer file carries the customer's). Never set an expected domain for a
+# trial: the operator rejects a license without a domain when one is set.
+licenseSecret:
+  name: alchemi-license
+  namespace: alchemi
+
+# Create the namespaces above when missing.
+createNamespaces: true
+
+hook:
+  # public image with curl + busybox sh (mirror it for restricted networks)
+  image: curlimages/curl:8.11.1
+  pullPolicy: IfNotPresent
+  backoffLimit: 1
+  activeDeadlineSeconds: 300
